@@ -142,7 +142,17 @@ class LockForm : Form
         Log(on ? "remembering locked screens" : "stopped remembering locked screens");
     }
 
-    void SaveRemembered() { if (Settings.RememberLocks) Settings.LockedScreens = new List<string>(locks.Keys).ToArray(); }
+    void SaveRemembered(string unlocked) { if (Settings.RememberLocks) Settings.LockedScreens = MergeRemembered(Settings.LockedScreens, locks.Keys, unlocked); }
+
+    // The saved list plus what is locked now, without the screen just unlocked (null when locking).
+    // Remembered screens that aren't connected stay in the list until they are unlocked.
+    static string[] MergeRemembered(IEnumerable<string> saved, IEnumerable<string> locked, string unlocked)
+    {
+        var list = new List<string>();
+        foreach (var dev in saved) if (dev != unlocked && !list.Contains(dev)) list.Add(dev);
+        foreach (var dev in locked) if (dev != unlocked && !list.Contains(dev)) list.Add(dev);
+        return list.ToArray();
+    }
 
     void RestoreRemembered()
     {
@@ -234,11 +244,11 @@ class LockForm : Form
         var skip = Tracked();
         st.Windows = WindowsOn(s.Bounds, skip);
         Log("locked " + s.DeviceName + " " + s.Bounds + ": " + string.Join(" | ", st.Windows.ConvertAll(w => w.Title).ToArray()));
-        SaveRemembered();
+        SaveRemembered(null);
         UpdateTray();
     }
 
-    void Unlock(string dev) { if (locks.Remove(dev)) { Log("unlocked " + dev); SaveRemembered(); UpdateTray(); } }
+    void Unlock(string dev) { if (locks.Remove(dev)) { Log("unlocked " + dev); SaveRemembered(dev); UpdateTray(); } }
 
     // ---------- watching for changes ----------
     protected override void WndProc(ref Message m)
