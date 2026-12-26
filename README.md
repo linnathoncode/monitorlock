@@ -16,7 +16,7 @@ monitorlock remembers each window's position **relative to the monitor it's on**
 - The panel follows the Windows light or dark setting.
 - **Right-click** for the quick menu (lock each screen, restore now, remember locked screens, exit).
 - While a screen is locked, windows you move on it are remembered at their new spot, new windows opened there are added, and windows you drag to another screen are let go.
-- Once a day it asks GitHub whether a newer release is out. If so, **Update** shows in the panel and the tray menu, and opens the release page.
+- Once a day it asks GitHub whether a newer release is out. If so, **Update** shows in the menu under the app icon at the top left of the panel and in the tray menu, and opens the release page.
 - Each restore is logged to `MonitorLock.log` next to the exe.
 
 ## Release

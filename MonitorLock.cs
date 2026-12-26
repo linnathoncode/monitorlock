@@ -46,11 +46,14 @@ static class Native
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attr, out int val, int size);
     [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hWnd, int attr, ref int val, int size);
     [DllImport("gdi32.dll")] public static extern IntPtr AddFontMemResourceEx(IntPtr data, uint len, IntPtr reserved, ref uint count);
+    [DllImport("user32.dll")] public static extern IntPtr GetSystemMenu(IntPtr hWnd, bool revert);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool AppendMenu(IntPtr menu, uint flags, UIntPtr id, string text);
+    public const uint MF_SEPARATOR = 0x800;
     public const uint GW_OWNER = 4;
     public const int GWL_EXSTYLE = -20, WS_EX_TOOLWINDOW = 0x80;
     public const uint SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_NOOWNERZORDER = 0x200, SWP_ASYNC = 0x4000;
     public const int SW_SHOWNOACTIVATE = 4, SW_MAXIMIZE = 3;
-    public const int WM_DISPLAYCHANGE = 0x7E, WM_DPICHANGED = 0x02E0;
+    public const int WM_DISPLAYCHANGE = 0x7E, WM_DPICHANGED = 0x02E0, WM_SYSCOMMAND = 0x112, WM_INITMENU = 0x116;
 
     // DPI of the monitor under a screen point (falls back to the system DPI on old Windows).
     public static float ScaleAt(Point p)
@@ -681,7 +684,7 @@ class PanelForm : Form
     string tipText;
 
     const float W = 320, Pad = 20, MapTop = 74, MapH = 156, RowTop = 250, RowH = 36, H = 336;
-    const string StartupKey = "startup", RememberKey = "remember", UpdateKey = "update";
+    const string StartupKey = "startup", RememberKey = "remember";
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
@@ -722,8 +725,24 @@ class PanelForm : Form
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == Native.WM_INITMENU) AddUpdate();
+        if (m.Msg == Native.WM_SYSCOMMAND && (m.WParam.ToInt64() & 0xFFF0) == UpdateItem) { Updates.OpenPage(); return; }
         base.WndProc(ref m);
         if (m.Msg == Native.WM_DPICHANGED) Rescale((m.WParam.ToInt64() & 0xFFFF) / 96f);
+    }
+
+    // Its number in the window's own menu. Windows keeps the last four bits, and everything from 0xF000.
+    const int UpdateItem = 0x1010;
+    IntPtr menuWithUpdate;
+
+    // Puts it in the menu under the app icon, the first time that opens after a newer release was found.
+    void AddUpdate()
+    {
+        var menu = Native.GetSystemMenu(Handle, false);
+        if (Updates.Newer == null || menu == menuWithUpdate) return;
+        menuWithUpdate = menu;
+        Native.AppendMenu(menu, Native.MF_SEPARATOR, UIntPtr.Zero, null);
+        Native.AppendMenu(menu, 0, (UIntPtr)UpdateItem, "Update to " + Updates.Newer);
     }
 
     public void RefreshView()
@@ -742,8 +761,6 @@ class PanelForm : Form
     RectangleF MapRect { get { return new RectangleF(Pad * s, MapTop * s, (W - 2 * Pad) * s, MapH * s); } }
     RectangleF RowRect(int i) { return new RectangleF((Pad - 8) * s, (RowTop + i * RowH) * s, (W - 2 * Pad + 16) * s, RowH * s); }
     RectangleF SwitchRect(int i) { var r = RowRect(i); return new RectangleF(r.Right - (38 + 8) * s, r.Y + (r.Height - 22 * s) / 2, 38 * s, 22 * s); }
-
-    RectangleF UpdateRect { get { return new RectangleF((W - Pad - 72) * s, 13 * s, 72 * s, 28 * s); } }
 
     class Tile { public Screen Screen; public RectangleF Rect, Button; public bool Locked; }
 
@@ -770,13 +787,6 @@ class PanelForm : Form
     void BuildTargets(List<Tile> tiles)
     {
         targets.Clear();
-        if (Updates.Newer != null)
-            targets.Add(new Target
-            {
-                Key = UpdateKey, Hit = UpdateRect, Button = UpdateRect, Radius = 9 * s,
-                Tip = "monitorlock " + Updates.Newer + " is out. Opens its page on GitHub",
-                Act = Updates.OpenPage,
-            });
         foreach (var t in tiles)
         {
             var dev = t.Screen.DeviceName;
@@ -826,8 +836,7 @@ class PanelForm : Form
         int n = owner.LockedCount, wins = owner.TotalWindows;
         string title = n == 0 ? "Nothing locked" : string.Format("{0} screen{1} locked", n, n == 1 ? "" : "s");
         string sub = n == 0 ? "Click a padlock to lock a screen." : string.Format("{0} window{1} held in place", wins, wins == 1 ? "" : "s");
-        Draw.Text(g, title, Fonts.Get(FontWeight.Semi, 15 * s), t.Ink, new RectangleF(Pad * s, 16 * s, (W - 2 * Pad - (Updates.Newer != null ? 80 : 0)) * s, 24 * s), StringAlignment.Near);
-        if (Updates.Newer != null) PaintUpdate(g);
+        Draw.Text(g, title, Fonts.Get(FontWeight.Semi, 15 * s), t.Ink, new RectangleF(Pad * s, 16 * s, (W - 2 * Pad) * s, 24 * s), StringAlignment.Near);
         Draw.Text(g, sub, Fonts.Get(FontWeight.Regular, 13 * s), t.Ink2, new RectangleF(Pad * s, 40 * s, (W - 2 * Pad) * s, 20 * s), StringAlignment.Near);
 
         // Recessed map of the screens
@@ -844,18 +853,6 @@ class PanelForm : Form
         if (focusKey != null)
             foreach (var target in targets)
                 if (target.Key == focusKey) Draw.FocusRing(g, target.Button, target.Radius, s, t.Accent);
-    }
-
-    void PaintUpdate(Graphics g)
-    {
-        var t = theme;
-        float hover = Hover(UpdateKey), press = Press(UpdateKey), rad = 9 * s;
-        var b = Draw.Scaled(UpdateRect, 1 - 0.04f * press);
-        Draw.Fill(g, b, rad, t.NeutralFill(t.Bg, hover, press));
-        Draw.Border(g, b, rad, t.NeutralBorder(hover), s);
-        Color tl, br; t.Bevel(false, out tl, out br);
-        Draw.Bevel(g, b, rad, s, tl, br, press);
-        Draw.Text(g, "Update", Fonts.Get(FontWeight.Medium, 13 * s), t.Ink, b, StringAlignment.Center);
     }
 
     void PaintTile(Graphics g, Tile tile)
