@@ -18,6 +18,10 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 
+// The release tag is the same number with a v in front.
+[assembly: AssemblyVersion("0.1.0")]
+[assembly: AssemblyTitle("monitorlock")]
+
 static class Native
 {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
@@ -117,6 +121,7 @@ class LockForm : Form
             relock.Start();
         }
         settle = new Timer { Interval = 400 }; settle.Tick += (s, e) => { RestoreAll("settle", false); if (++settleRuns >= 5) settle.Stop(); };
+        Updates.Watch(() => BeginInvoke((Action)UpdateTray));
     }
 
     protected override void SetVisibleCore(bool value) { base.SetVisibleCore(false); if (!IsHandleCreated) CreateHandle(); }
@@ -185,6 +190,7 @@ class LockForm : Form
         remember.Checked = RememberLocks; m.Items.Add(remember);
         m.Items.Add(new ToolStripMenuItem("Open monitorlock", null, (o, e) => ShowPanel()));
         m.Items.Add(new ToolStripSeparator());
+        if (Updates.Newer != null) m.Items.Add(new ToolStripMenuItem("Update to " + Updates.Newer, null, (o, e) => Updates.OpenPage()));
         m.Items.Add(new ToolStripMenuItem("Exit", null, (o, e) => ExitApp()));
         foreach (ToolStripItem item in m.Items) { item.ForeColor = t.Ink; item.Padding = new Padding(0, 3, 0, 3); }
     }
@@ -340,6 +346,72 @@ class LockForm : Form
             File.AppendAllText(logPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + m + Environment.NewLine);
         }
         catch { }
+    }
+}
+
+// Notices a newer release on GitHub. The page of the latest release forwards to the page of its version,
+// so one small request says enough: nothing is downloaded and nothing about you is sent.
+static class Updates
+{
+    const string Ask = "https://github.com/linnathoncode/monitorlock/releases/latest";
+    const string Page = "https://github.com/linnathoncode/monitorlock/releases/latest";
+
+    // Right after sign-in there may be no network yet, so the first look waits a little.
+    static readonly TimeSpan First = TimeSpan.FromSeconds(15), Again = TimeSpan.FromHours(24), AfterFailure = TimeSpan.FromMinutes(30);
+
+    // The newer version, once one was found.
+    public static volatile string Newer;
+
+    // Looks now and then in the background, until there is something to show.
+    public static void Watch(Action found)
+    {
+        var thread = new System.Threading.Thread(() =>
+        {
+            System.Threading.Thread.Sleep(First);
+            while (true)
+            {
+                var pause = Again;
+                try
+                {
+                    var version = VersionIn(LatestPage());
+                    if (version != null && version > Assembly.GetExecutingAssembly().GetName().Version)
+                    {
+                        Newer = version.ToString(3);
+                        found();
+                        return;
+                    }
+                }
+                catch { pause = AfterFailure; }
+                System.Threading.Thread.Sleep(pause);
+            }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+    }
+
+    static string LatestPage()
+    {
+        // Programs built this way don't offer TLS 1.2 by themselves, and GitHub takes nothing older.
+        System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072;
+        var request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(Ask);
+        request.Method = "HEAD"; request.UserAgent = "monitorlock"; request.AllowAutoRedirect = false; request.Timeout = 20000;
+        using (var response = request.GetResponse()) return response.Headers["Location"];
+    }
+
+    // The version at the end of a release page's address. Null when there is no release yet.
+    static Version VersionIn(string page)
+    {
+        const string mark = "/releases/tag/v";
+        int at = page == null ? -1 : page.IndexOf(mark, StringComparison.Ordinal);
+        Version version;
+        if (at < 0 || !Version.TryParse(page.Substring(at + mark.Length), out version) || version.Build < 0 || version.Revision >= 0) return null;
+        return new Version(version.Major, version.Minor, version.Build, 0);
+    }
+
+    public static void OpenPage()
+    {
+        try { System.Diagnostics.Process.Start(Page); }
+        catch (Exception e) { LockForm.Log("could not open the release page: " + e.Message); }
     }
 }
 
@@ -609,7 +681,7 @@ class PanelForm : Form
     string tipText;
 
     const float W = 320, Pad = 20, MapTop = 74, MapH = 156, RowTop = 250, RowH = 36, H = 336;
-    const string StartupKey = "startup", RememberKey = "remember";
+    const string StartupKey = "startup", RememberKey = "remember", UpdateKey = "update";
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
@@ -671,6 +743,8 @@ class PanelForm : Form
     RectangleF RowRect(int i) { return new RectangleF((Pad - 8) * s, (RowTop + i * RowH) * s, (W - 2 * Pad + 16) * s, RowH * s); }
     RectangleF SwitchRect(int i) { var r = RowRect(i); return new RectangleF(r.Right - (38 + 8) * s, r.Y + (r.Height - 22 * s) / 2, 38 * s, 22 * s); }
 
+    RectangleF UpdateRect { get { return new RectangleF((W - Pad - 72) * s, 13 * s, 72 * s, 28 * s); } }
+
     class Tile { public Screen Screen; public RectangleF Rect, Button; public bool Locked; }
 
     List<Tile> Tiles()
@@ -696,6 +770,13 @@ class PanelForm : Form
     void BuildTargets(List<Tile> tiles)
     {
         targets.Clear();
+        if (Updates.Newer != null)
+            targets.Add(new Target
+            {
+                Key = UpdateKey, Hit = UpdateRect, Button = UpdateRect, Radius = 9 * s,
+                Tip = "monitorlock " + Updates.Newer + " is out. Opens its page on GitHub",
+                Act = Updates.OpenPage,
+            });
         foreach (var t in tiles)
         {
             var dev = t.Screen.DeviceName;
@@ -745,7 +826,8 @@ class PanelForm : Form
         int n = owner.LockedCount, wins = owner.TotalWindows;
         string title = n == 0 ? "Nothing locked" : string.Format("{0} screen{1} locked", n, n == 1 ? "" : "s");
         string sub = n == 0 ? "Click a padlock to lock a screen." : string.Format("{0} window{1} held in place", wins, wins == 1 ? "" : "s");
-        Draw.Text(g, title, Fonts.Get(FontWeight.Semi, 15 * s), t.Ink, new RectangleF(Pad * s, 16 * s, (W - 2 * Pad) * s, 24 * s), StringAlignment.Near);
+        Draw.Text(g, title, Fonts.Get(FontWeight.Semi, 15 * s), t.Ink, new RectangleF(Pad * s, 16 * s, (W - 2 * Pad - (Updates.Newer != null ? 80 : 0)) * s, 24 * s), StringAlignment.Near);
+        if (Updates.Newer != null) PaintUpdate(g);
         Draw.Text(g, sub, Fonts.Get(FontWeight.Regular, 13 * s), t.Ink2, new RectangleF(Pad * s, 40 * s, (W - 2 * Pad) * s, 20 * s), StringAlignment.Near);
 
         // Recessed map of the screens
@@ -762,6 +844,18 @@ class PanelForm : Form
         if (focusKey != null)
             foreach (var target in targets)
                 if (target.Key == focusKey) Draw.FocusRing(g, target.Button, target.Radius, s, t.Accent);
+    }
+
+    void PaintUpdate(Graphics g)
+    {
+        var t = theme;
+        float hover = Hover(UpdateKey), press = Press(UpdateKey), rad = 9 * s;
+        var b = Draw.Scaled(UpdateRect, 1 - 0.04f * press);
+        Draw.Fill(g, b, rad, t.NeutralFill(t.Bg, hover, press));
+        Draw.Border(g, b, rad, t.NeutralBorder(hover), s);
+        Color tl, br; t.Bevel(false, out tl, out br);
+        Draw.Bevel(g, b, rad, s, tl, br, press);
+        Draw.Text(g, "Update", Fonts.Get(FontWeight.Medium, 13 * s), t.Ink, b, StringAlignment.Center);
     }
 
     void PaintTile(Graphics g, Tile tile)
